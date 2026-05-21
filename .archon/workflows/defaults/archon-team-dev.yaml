@@ -1,0 +1,226 @@
+name: archon-team-dev
+description: |
+  Use when: You want end-to-end development with 6 roles: PM → Architect → Dev → Test → Ops.
+  Input: Feature description in natural language
+  Output: Code delivered, tested, architecture-documented, deployment-ready
+
+  Phases:
+  1. PM: writes PRD with user stories and acceptance criteria
+  2. Architect: designs system architecture, data models, interfaces
+  3. Dev: implements based on architecture specs
+  4. Test: verifies against PRD + architecture, drives fix cycle
+  5. Ops: prepares deployment, infrastructure, monitoring
+  6. PM: final summary report
+
+  Feedback loops:
+  - Architect finds PRD issues → PM revises
+  - Test finds bugs → Dev fixes → Test re-verifies
+
+  NOT for: Quick fixes (use archon-fix-github-issue), single-file edits,
+          exploration (use archon-assist).
+
+nodes:
+  # ═══════════════════════════════════════════════════════════════════
+  # PHASE 1: PM — PRD
+  # ═══════════════════════════════════════════════════════════════════
+
+  - id: pm-prd
+    command: archon-pm-agent
+    context: fresh
+
+  # ═══════════════════════════════════════════════════════════════════
+  # PHASE 2: ARCHITECT — DESIGN
+  # ═══════════════════════════════════════════════════════════════════
+
+  - id: architect-design
+    prompt: |
+      You are the **System Architect**. Review the PRD and design the architecture.
+
+      ## PRD
+      $pm-prd.output
+
+      ## Instructions
+      1. Review PRD for feasibility and clarity
+      2. If PRD has issues (ambiguous, contradictory, infeasible), list them
+      3. Design the system architecture: file structure, data models, interfaces
+      4. Record key architectural decisions (ADRs)
+      5. Identify technical risks
+
+      Output JSON:
+      ```json
+      {
+        "architecture_summary": "...",
+        "tech_stack": { ... },
+        "file_structure": [...],
+        "data_models": [...],
+        "interfaces": [...],
+        "adrs": [...],
+        "risks": [...],
+        "prd_issues": ["issue1", "issue2"]  
+      }
+      ```
+      If no PRD issues, set "prd_issues": []
+    depends_on: [pm-prd]
+    context: fresh
+
+  # ═══════════════════════════════════════════════════════════════════
+  # PHASE 2b: PM REVISION (only if architect found issues)
+  # ═══════════════════════════════════════════════════════════════════
+
+  - id: pm-revise-prd
+    prompt: |
+      You are the **Product Manager**. The Architect found issues with your PRD.
+      Address each issue and produce a revised JSON.
+
+      ## Original PRD
+      $pm-prd.output
+
+      ## Architect's Feedback
+      $architect-design.output
+
+      ## Instructions
+      For each issue in architect's prd_issues:
+      - If it's a clarification: clarify it
+      - If it's infeasible: adjust the requirement
+      - If it's ambiguous: make it explicit
+
+      Output the same PRD JSON format with issues resolved.
+      If all issues were resolved, set "all_issues_resolved": true.
+    depends_on: [architect-design]
+    context: fresh
+    when: "$architect-design.output contains 'prd_issues' and $architect-design.output does not contain '\"prd_issues\": \\[\\]'"
+
+  # ═══════════════════════════════════════════════════════════════════
+  # PHASE 2c: ARCHITECT RE-DESIGN (after PRD revision)
+  # ═══════════════════════════════════════════════════════════════════
+
+  - id: architect-redesign
+    prompt: |
+      You are the **System Architect**. The PRD has been revised. Re-validate
+      the architecture against the updated PRD.
+
+      ## Revised PRD
+      $pm-revise-prd.output
+
+      ## Previous Architecture
+      $architect-design.output
+
+      ## Instructions
+      Update the architecture if needed. Output the same JSON format.
+      Set "prd_issues" to empty array if all resolved.
+    depends_on: [pm-revise-prd]
+    context: fresh
+
+  # ═══════════════════════════════════════════════════════════════════
+  # PHASE 3: DEV — IMPLEMENTATION
+  # ═══════════════════════════════════════════════════════════════════
+
+  - id: dev-setup
+    command: archon-plan-setup
+    depends_on: [architect-design, architect-redesign]
+    trigger_rule: one_success
+    context: fresh
+
+  - id: dev-implement
+    command: archon-implement-tasks
+    depends_on: [dev-setup]
+    context: fresh
+
+  - id: validate
+    command: archon-validate
+    depends_on: [dev-implement]
+    context: fresh
+
+  # ═══════════════════════════════════════════════════════════════════
+  # PHASE 4: TEST — VERIFICATION + FIX LOOP
+  # ═══════════════════════════════════════════════════════════════════
+
+  - id: test-verify
+    prompt: |
+      You are the **Test Engineer**. Verify the implementation against the PRD
+      and architecture.
+
+      ## PRD
+      $pm-prd.output
+
+      ## Architecture
+      $architect-design.output
+
+      ## Implementation
+      $dev-implement.output
+
+      ## Instructions
+      1. Define test scope based on PRD user stories and architecture interfaces
+      2. Run functional, security, and performance tests
+      3. Report all issues with severity levels
+
+      Output JSON matching test-agent format with verdict.
+    depends_on: [validate]
+    context: fresh
+
+  - id: dev-fix-and-retest
+    loop:
+      prompt: |
+        You are a **Dev-Test loop**. Current iteration: $LOOP_ITERATION.
+        Max iterations: 3.
+
+        ## Previous Test Results
+        $test-verify.output
+
+        ## Instructions
+        Phase 1 — FIX: Read the test failures and fix the code.
+        Phase 2 — RETEST: Re-run the tests.
+        Phase 3 — REPORT: If all tests pass, output: {"status": "all_passed"}
+        If tests still fail and iterations remain, output: {"status": "needs_fix", "remaining_failures": [...]}
+        After 3 iterations, output: {"status": "max_retries_exceeded", "remaining_failures": [...]}
+      until: ALL_PASSED_OR_MAXED
+      max_iterations: 3
+      fresh_context: true
+    depends_on: [test-verify]
+    context: fresh
+
+  # ═══════════════════════════════════════════════════════════════════
+  # PHASE 5: OPS — DEPLOYMENT
+  # ═══════════════════════════════════════════════════════════════════
+
+  - id: ops-deploy
+    command: archon-ops-agent
+    depends_on: [dev-fix-and-retest]
+    context: fresh
+
+  # ═══════════════════════════════════════════════════════════════════
+  # PHASE 6: PM — FINAL SUMMARY
+  # ═══════════════════════════════════════════════════════════════════
+
+  - id: pm-summary
+    prompt: |
+      You are the **Project Manager**. Write the final delivery report.
+
+      ## Original Request
+      $ARGUMENTS
+
+      ## PRD
+      $pm-prd.output
+
+      ## Architecture
+      $architect-design.output
+
+      ## Implementation
+      $dev-implement.output
+
+      ## Test Results
+      $dev-fix-and-retest.output
+
+      ## Ops Report
+      $ops-deploy.output
+
+      ## Instructions
+      Write a concise report covering:
+      1. What was built
+      2. What was tested — pass/fail summary
+      3. Test coverage scope
+      4. Deployment status
+      5. Outstanding issues or risks
+      6. Next steps
+    depends_on: [ops-deploy]
+    context: fresh
