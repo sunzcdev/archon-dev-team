@@ -1,124 +1,52 @@
 name: archon-team-dev
 description: |
-  Use when: You want end-to-end development with 6 roles: PM → Architect → Dev → Test → Ops.
+  Use when: End-to-end development with PM → Architect → Dev(pro) → Test → Ops.
   Input: Feature description in natural language
   Output: Code delivered, tested, architecture-documented, deployment-ready
 
-  Phases:
-  1. PM: writes PRD with user stories and acceptance criteria
-  2. Architect: designs system architecture, data models, interfaces
-  3. Dev: implements based on architecture specs
-  4. Test: verifies against PRD + architecture, drives fix cycle
-  5. Ops: prepares deployment, infrastructure, monitoring
-  6. PM: final summary report
+  Cost optimization: Dev node uses deepseek-v4-pro, all others use deepseek-v4-flash.
 
-  Feedback loops:
-  - Architect finds PRD issues → PM revises
-  - Test finds bugs → Dev fixes → Test re-verifies
+  Phases:
+  1. PM(flash): writes PRD with user stories and acceptance criteria
+  2. Architect(flash): designs system architecture, data models, interfaces
+  3. Dev(pro): implements based on architecture specs
+  4. Test(flash): verifies against PRD + architecture, drives fix cycle
+  5. Ops(flash): prepares deployment, infrastructure, monitoring
+  6. PM(flash): final summary report
+
+  Feedback loop:
+  - Test finds bugs → Dev fixes → Test re-verifies (up to 3 cycles)
 
   NOT for: Quick fixes (use archon-fix-github-issue), single-file edits,
           exploration (use archon-assist).
 
 nodes:
   # ═══════════════════════════════════════════════════════════════════
-  # PHASE 1: PM — PRD
+  # PHASE 1: PM — PRD (uses flash for cheap analysis)
   # ═══════════════════════════════════════════════════════════════════
 
   - id: pm-prd
     command: archon-pm-agent
     context: fresh
+    model: deepseek-v4-flash
 
   # ═══════════════════════════════════════════════════════════════════
-  # PHASE 2: ARCHITECT — DESIGN
+  # PHASE 2: ARCHITECT — DESIGN (uses flash)
   # ═══════════════════════════════════════════════════════════════════
 
   - id: architect-design
-    prompt: |
-      You are the **System Architect**. Review the PRD and design the architecture.
-
-      ## PRD
-      $pm-prd.output
-
-      ## Instructions
-      1. Review PRD for feasibility and clarity
-      2. If PRD has issues (ambiguous, contradictory, infeasible), list them
-      3. Design the system architecture: file structure, data models, interfaces
-      4. Record key architectural decisions (ADRs)
-      5. Identify technical risks
-
-      Output JSON:
-      ```json
-      {
-        "architecture_summary": "...",
-        "tech_stack": { ... },
-        "file_structure": [...],
-        "data_models": [...],
-        "interfaces": [...],
-        "adrs": [...],
-        "risks": [...],
-        "prd_issues": ["issue1", "issue2"]  
-      }
-      ```
-      If no PRD issues, set "prd_issues": []
+    command: archon-architect-agent
     depends_on: [pm-prd]
     context: fresh
+    model: deepseek-v4-flash
 
   # ═══════════════════════════════════════════════════════════════════
-  # PHASE 2b: PM REVISION (only if architect found issues)
-  # ═══════════════════════════════════════════════════════════════════
-
-  - id: pm-revise-prd
-    prompt: |
-      You are the **Product Manager**. The Architect found issues with your PRD.
-      Address each issue and produce a revised JSON.
-
-      ## Original PRD
-      $pm-prd.output
-
-      ## Architect's Feedback
-      $architect-design.output
-
-      ## Instructions
-      For each issue in architect's prd_issues:
-      - If it's a clarification: clarify it
-      - If it's infeasible: adjust the requirement
-      - If it's ambiguous: make it explicit
-
-      Output the same PRD JSON format with issues resolved.
-      If all issues were resolved, set "all_issues_resolved": true.
-    depends_on: [architect-design]
-    context: fresh
-    when: "$architect-design.output contains 'prd_issues' and $architect-design.output does not contain '\"prd_issues\": \\[\\]'"
-
-  # ═══════════════════════════════════════════════════════════════════
-  # PHASE 2c: ARCHITECT RE-DESIGN (after PRD revision)
-  # ═══════════════════════════════════════════════════════════════════
-
-  - id: architect-redesign
-    prompt: |
-      You are the **System Architect**. The PRD has been revised. Re-validate
-      the architecture against the updated PRD.
-
-      ## Revised PRD
-      $pm-revise-prd.output
-
-      ## Previous Architecture
-      $architect-design.output
-
-      ## Instructions
-      Update the architecture if needed. Output the same JSON format.
-      Set "prd_issues" to empty array if all resolved.
-    depends_on: [pm-revise-prd]
-    context: fresh
-
-  # ═══════════════════════════════════════════════════════════════════
-  # PHASE 3: DEV — IMPLEMENTATION
+  # PHASE 3: DEV — IMPLEMENTATION (uses pro - the expensive model)
   # ═══════════════════════════════════════════════════════════════════
 
   - id: dev-setup
     command: archon-plan-setup
-    depends_on: [architect-design, architect-redesign]
-    trigger_rule: one_success
+    depends_on: [architect-design]
     context: fresh
 
   - id: dev-implement
@@ -126,37 +54,15 @@ nodes:
     depends_on: [dev-setup]
     context: fresh
 
-  - id: validate
-    command: archon-validate
-    depends_on: [dev-implement]
-    context: fresh
-
   # ═══════════════════════════════════════════════════════════════════
-  # PHASE 4: TEST — VERIFICATION + FIX LOOP
+  # PHASE 4: TEST — VERIFICATION + FIX LOOP (test uses flash, fix uses pro)
   # ═══════════════════════════════════════════════════════════════════
 
   - id: test-verify
-    prompt: |
-      You are the **Test Engineer**. Verify the implementation against the PRD
-      and architecture.
-
-      ## PRD
-      $pm-prd.output
-
-      ## Architecture
-      $architect-design.output
-
-      ## Implementation
-      $dev-implement.output
-
-      ## Instructions
-      1. Define test scope based on PRD user stories and architecture interfaces
-      2. Run functional, security, and performance tests
-      3. Report all issues with severity levels
-
-      Output JSON matching test-agent format with verdict.
-    depends_on: [validate]
+    command: archon-test-agent
+    depends_on: [dev-implement]
     context: fresh
+    model: deepseek-v4-flash
 
   - id: dev-fix-and-retest
     loop:
@@ -170,26 +76,25 @@ nodes:
         ## Instructions
         Phase 1 — FIX: Read the test failures and fix the code.
         Phase 2 — RETEST: Re-run the tests.
-        Phase 3 — REPORT: If all tests pass, output: {"status": "all_passed"}
-        If tests still fail and iterations remain, output: {"status": "needs_fix", "remaining_failures": [...]}
-        After 3 iterations, output: {"status": "max_retries_exceeded", "remaining_failures": [...]}
+        Phase 3 — REPORT: If all tests pass, output {"status": "all_passed"}
+        If tests still fail and iterations remain, output {"status": "needs_fix"}
+        After 3 iterations, output {"status": "max_retries_exceeded"}
       until: ALL_PASSED_OR_MAXED
       max_iterations: 3
-      fresh_context: true
     depends_on: [test-verify]
-    context: fresh
 
   # ═══════════════════════════════════════════════════════════════════
-  # PHASE 5: OPS — DEPLOYMENT
+  # PHASE 5: OPS — DEPLOYMENT (uses flash)
   # ═══════════════════════════════════════════════════════════════════
 
   - id: ops-deploy
     command: archon-ops-agent
     depends_on: [dev-fix-and-retest]
     context: fresh
+    model: deepseek-v4-flash
 
   # ═══════════════════════════════════════════════════════════════════
-  # PHASE 6: PM — FINAL SUMMARY
+  # PHASE 6: PM — FINAL SUMMARY (uses flash)
   # ═══════════════════════════════════════════════════════════════════
 
   - id: pm-summary
@@ -218,9 +123,9 @@ nodes:
       Write a concise report covering:
       1. What was built
       2. What was tested — pass/fail summary
-      3. Test coverage scope
-      4. Deployment status
-      5. Outstanding issues or risks
-      6. Next steps
+      3. Deployment status
+      4. Outstanding issues or risks
+      5. Next steps
     depends_on: [ops-deploy]
     context: fresh
+    model: deepseek-v4-flash

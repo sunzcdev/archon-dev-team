@@ -58,13 +58,28 @@ export async function getDefaultBranch(repoPath: RepoPath): Promise<BranchName> 
     const err = error as Error & { stderr?: string };
     const errorText = `${err.message} ${err.stderr ?? ''}`;
 
-    // Expected: origin/main doesn't exist — no safe default, fail fast
+    // Expected: origin/main doesn't exist — try current local branch as fallback
     if (
       errorText.includes('Not a valid object name') ||
       errorText.includes('Needed a single revision') ||
       errorText.includes('unknown revision')
     ) {
-      getLog().warn({ repoPath }, 'default_branch_detection_failed');
+      getLog().warn({ repoPath }, 'default_branch_detection_failed_trying_local');
+      // Use current local branch name when no remote is configured
+      try {
+        const { stdout: localBranch } = await execFileAsync(
+          'git',
+          ['-C', repoPath, 'rev-parse', '--abbrev-ref', 'HEAD'],
+          { timeout: 10000 }
+        );
+        const branch = localBranch.trim();
+        if (branch && branch !== 'HEAD') {
+          getLog().info({ repoPath, branch }, 'default_branch_resolved_from_local');
+          return toBranchName(branch);
+        }
+      } catch {
+        // local branch also failed — fall through to throw
+      }
       throw new Error(
         `Cannot detect default branch for ${repoPath}: neither origin/HEAD nor origin/main exist. ` +
           'Set worktree.baseBranch in .archon/config.yaml to specify the branch explicitly.'
